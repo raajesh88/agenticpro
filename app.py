@@ -5,8 +5,19 @@ import re
 import streamlit as st
 
 import agent
+import generate_data
 import tools
-from db import query_one
+from db import DB_PATH, query_one
+
+
+@st.cache_resource
+def ensure_db():
+    """Populate starter SQLite data once when running without an existing database file."""
+    if not DB_PATH.exists() or DB_PATH.stat().st_size == 0:
+        generate_data.main()
+
+
+ensure_db()
 
 st.title("ShopAssist")
 st.caption("Enter a ticket ID like T00042 to resolve it, or just chat. "
