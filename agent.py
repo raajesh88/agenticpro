@@ -18,7 +18,8 @@ from datetime import date
 from pathlib import Path
 
 from dotenv import load_dotenv
-from groq import Groq
+from langchain_groq import ChatGroq
+# from groq import Groq
 
 from tools import (TOOL_SCHEMAS, lookup_order, cancel_order, check_refund_eligibility, claim_warranty,
                    close_ticket, create_ticket, escalate_to_human, get_customer_email, get_ticket,
@@ -71,7 +72,11 @@ def _client():
         if not key:
             raise RuntimeError("GROQ_API_KEY not found. Add the line GROQ_API_KEY=gsk_... to the .env file "
                                "next to agent.py (create a key at https://console.groq.com/keys).")
-        _CLIENT = Groq(api_key=key)
+        _CLIENT = ChatGroq(
+            model=MODEL,
+            api_key=key,
+            temperature=0.2,
+        ).bind_tools(GROQ_TOOLS, tool_choice="auto")
     return _CLIENT
 
 
@@ -81,44 +86,22 @@ def run_turn(messages, ticket_id=None):
     if ticket_id:
         system += (f"\n\nThis conversation is logged as ticket {ticket_id}. The system attaches it to your tool calls automatically, so never ask the customer for it.")
     for _ in range(MAX_STEPS):
-        resp = _client().chat.completions.create(
-            model=MODEL, 
-            messages=[{"role": "system", "content": system}] + messages,
-              #we add messages to the system prompt so the model sees the conversation history.
-            tools=GROQ_TOOLS, tool_choice="auto", temperature=0.2)
-        msg = resp.choices[0].message
-#         msg = {
-#     "role": "assistant",
-#     "content":  something returned by the model,
-#     "tool_calls": [
-#         {
-#             "id": "call_123",
-#             "type": "function",
-#             "function": {
-#                 "name": "get_order_status",
-#                 "arguments": '{"order_id": "12345"}'
-#             }
-#         }
-#     ]
-# }
+        msg = _client().invoke([{"role": "system", "content": system}] + messages)
         entry = {"role": "assistant", "content": msg.content or ""}
         if msg.tool_calls:
             entry["tool_calls"] = [
-                {"id": c.id, "type": "function",
-                 "function": {"name": c.function.name, "arguments": c.function.arguments}}
-                for c in msg.tool_calls] #holds list of tool calls reqquested by the model 
-        messages.append(entry) #adding the model's response to the conversation history
+                {"id": c["id"], "type": "function",
+                 "function": {"name": c["name"], "arguments": json.dumps(c["args"])}}
+                for c in msg.tool_calls]  # holds list of tool calls requested by the model
+        messages.append(entry)  # adding the model's response to the conversation history
         if not msg.tool_calls:
             return msg.content
         for call in msg.tool_calls:
-            try:
-                args = json.loads(call.function.arguments or "{}")
-            except json.JSONDecodeError:
-                args = {}
-            out = run_tool(call.function.name, args, ticket_id)
-            print(f"  [tool] {call.function.name}({json.dumps(args)}) -> {json.dumps(out)[:150]}")
-            messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(out)}) 
-            #adding the tool's output to the conversation history
+            args = call["args"]
+            out = run_tool(call["name"], args, ticket_id)
+            print(f"  [tool] {call['name']}({json.dumps(args)}) -> {json.dumps(out)[:150]}")
+            messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(out)})
+            # adding the tool's output to the conversation history
 
     if ticket_id:
         escalate_to_human("The agent could not finish this request.", "Agent step limit reached.",
